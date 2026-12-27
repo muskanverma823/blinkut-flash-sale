@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: blinkut, POSTGRES_PASSWORD: blinkut, POSTGRES_DB: blinkut }
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data", "./db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U blinkut"], interval: 5s, timeout: 3s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports: ["5672:5672", "15672:15672"]
+  catalog:
+    build: .
+    command: ["node", "dist/catalog.js"]
+    env_file: .env
+    environment: { PORT: 3001 }
+    ports: ["3001:3001"]
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_started } }
+  inventory:
+    build: .
+    command: ["node", "dist/inventory.js"]
+    env_file: .env
+    environment: { PORT: 3002 }
+    ports: ["3002:3002"]
+    depends_on: { postgres: { condition: service_healthy } }
+  checkout:
+    build: .
+    command: ["node", "dist/checkout.js"]
+    env_file: .env
+    environment: { PORT: 3003, INVENTORY_URL: "http://inventory:3002" }
+    ports: ["3003:3003"]
+    depends_on: { postgres: { condition: service_healthy }, inventory: { condition: service_started } }
+  prometheus:
+    image: prom/prometheus:latest
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+    depends_on: [catalog, inventory, checkout]
+  grafana:
+    image: grafana/grafana:latest
+    ports: ["3005:3000"]
+    volumes: ["./monitoring/grafana-dashboard.json:/var/lib/grafana/dashboards/blinkut.json:ro"]
+    depends_on: [prometheus]
+  worker:
+    build: .
+    command: ["node", "dist/worker.js"]
+    env_file: .env
+    environment: { CHECKOUT_URL: "http://checkout:3003" }
+    depends_on: { postgres: { condition: service_healthy }, rabbitmq: { condition: service_started }, redis: { condition: service_started } }
+volumes: { pgdata: {} }

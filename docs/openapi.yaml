@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Blinkut Flash Sale API
+  version: 1.0.0
+  description: Catalog, inventory, checkout and payment contracts.
+servers:
+  - url: http://localhost:3001
+    description: Catalog
+  - url: http://localhost:3002
+    description: Inventory
+  - url: http://localhost:3003
+    description: Checkout
+paths:
+  /api/stores/{storeId}/products:
+    get:
+      summary: List cached products for a store
+      parameters:
+        - in: path
+          name: storeId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Product read model }
+  /api/cart/reserve:
+    post:
+      summary: Atomically reserve stock for a short TTL
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, qty]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                qty: { type: integer, minimum: 1 }
+      responses:
+        '201': { description: Reservation created }
+        '409': { description: Sold out }
+        '429': { description: Rate limited; includes Retry-After }
+  /api/checkout:
+    post:
+      summary: Create an idempotent pending order from a reservation
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              properties:
+                reservation_id: { type: string, format: uuid }
+      responses:
+        '202': { description: Pending payment order }
+        '409': { description: Reservation invalid or expired }
+  /api/payments/webhook:
+    post:
+      summary: Receive signed payment provider event
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema: { type: string, example: 't=1730000000,v1=<hex-hmac>' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentWebhook' }
+      responses:
+        '200': { description: Event accepted }
+        '401': { description: Invalid or stale signature }
+  /api/orders/{id}:
+    get:
+      summary: Get order status
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Current order state }
+        '404': { description: Order not found }
+  /api/eval/setup:
+    post:
+      summary: Evaluation-only inventory seeding hook
+      description: Available only when EVAL_ENABLED=true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, stock, users]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                stock: { type: integer, minimum: 0 }
+                users: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Seeded inventory and issued evaluation tokens }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    PaymentWebhook:
+      type: object
+      required: [order_id, status]
+      properties:
+        order_id: { type: string, format: uuid }
+        status: { type: string, enum: [SUCCEEDED, FAILED] }

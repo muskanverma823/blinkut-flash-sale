@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/blinkut-events.schema.json",
+  "title": "Blinkut Event Envelope",
+  "oneOf": [
+    {"$ref":"#/$defs/inventoryReserved"},
+    {"$ref":"#/$defs/inventoryConfirmed"},
+    {"$ref":"#/$defs/inventoryReleased"},
+    {"$ref":"#/$defs/paymentRequested"},
+    {"$ref":"#/$defs/orderChanged"}
+  ],
+  "$defs": {
+    "base": {
+      "type":"object","required":["event_id","event_type","aggregate_key","occurred_at","data"],
+      "properties": {
+        "event_id":{"type":"integer","minimum":1},
+        "event_type":{"type":"string"},
+        "aggregate_key":{"type":"string"},
+        "occurred_at":{"type":"string","format":"date-time"},
+        "data":{"type":"object"}
+      }
+    },
+    "inventoryReserved": {
+      "allOf":[{"$ref":"#/$defs/base"},{"properties":{"event_type":{"const":"inventory.reserved"},"data":{"type":"object","required":["reservation_id","store_id","product_id","qty","expires_in_seconds","version"],"properties":{"reservation_id":{"type":"string","format":"uuid"},"store_id":{"type":"string"},"product_id":{"type":"string"},"qty":{"type":"integer","minimum":1},"expires_in_seconds":{"type":"integer"},"version":{"type":"integer"}}}}}]
+    },
+    "inventoryConfirmed": {
+      "allOf":[{"$ref":"#/$defs/base"},{"properties":{"event_type":{"const":"inventory.confirmed"},"data":{"$ref":"#/$defs/reservationData"}}}]
+    },
+    "inventoryReleased": {
+      "allOf":[{"$ref":"#/$defs/base"},{"properties":{"event_type":{"const":"inventory.released"},"data":{"$ref":"#/$defs/reservationData"}}}]
+    },
+    "reservationData": {
+      "type":"object","required":["reservation_id","store_id","product_id","qty"],
+      "properties":{"reservation_id":{"type":"string","format":"uuid"},"store_id":{"type":"string"},"product_id":{"type":"string"},"qty":{"type":"integer","minimum":1}}
+    },
+    "paymentRequested": {
+      "allOf":[{"$ref":"#/$defs/base"},{"properties":{"event_type":{"const":"checkout.payment_requested"},"data":{"type":"object","required":["order_id","payment_id","amount_cents"],"properties":{"order_id":{"type":"string","format":"uuid"},"payment_id":{"type":"string","format":"uuid"},"amount_cents":{"type":"integer","minimum":0}}}}}]
+    },
+    "orderChanged": {
+      "allOf":[{"$ref":"#/$defs/base"},{"properties":{"event_type":{"enum":["order.confirmed","order.failed"]},"data":{"type":"object","required":["order_id"],"properties":{"order_id":{"type":"string","format":"uuid"},"reason":{"type":"string"}}}}}]
+    }
+  }
+}
