@@ -9,6 +9,8 @@ async function main(){
   while(!connection){try{connection=await amqp.connect(url)}catch{console.log('broker unavailable; retrying');await new Promise(r=>setTimeout(r,3000))}}
   const channel=await connection.createChannel(); await channel.prefetch(1); await channel.assertExchange(exchange,'topic',{durable:true});
   const publisher=await connection.createConfirmChannel(); await publisher.assertExchange(exchange,'topic',{durable:true});
+    // Dead Letter Queue for messages that fail processing.
+  await channel.assertQueue('blinkut.read-model.dlq', { durable: true });
   const queue=await channel.assertQueue('blinkut.read-model',{durable:true}); await channel.bindQueue(queue.queue,exchange,'inventory.*'); await channel.bindQueue(queue.queue,exchange,'order.*'); await channel.bindQueue(queue.queue,exchange,'checkout.payment_requested');
   // Outbox publisher: publish first, mark after broker confirms. Consumers dedupe by event id.
   let publishing=false;
@@ -140,7 +142,27 @@ async function main(){
         console.log(JSON.stringify({level:'info',service:'notification-worker',event_id:event.event_id,event_type:event.event_type,aggregate_key:event.aggregate_key,message:'event processed'}));
       }
       channel.ack(msg);
-    }catch(e){console.error('consumer failed',e);channel.nack(msg,false,true)}
+        } catch (e) {
+      console.error(JSON.stringify({
+        level: 'error',
+        service: 'notification-worker',
+        message: 'consumer failed; moving message to DLQ',
+        error: String(e)
+      }));
+
+      channel.sendToQueue(
+        'blinkut.read-model.dlq',
+        msg.content,
+        {
+          persistent: true,
+          contentType: msg.properties.contentType,
+          messageId: msg.properties.messageId,
+          headers: msg.properties.headers
+        }
+      );
+
+      channel.ack(msg);
+    }
   });
   console.log('notification/read-model worker started');
 }

@@ -1,19 +1,55 @@
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { appFor, pool, withTransaction, enqueue, clientAuth, internalAuth, errorHandler } from './common';
+import { appFor, pool, redis, withTransaction, enqueue, clientAuth, internalAuth, errorHandler } from './common';
 const app=appFor('inventory');
 const ttl=Number(process.env.RESERVATION_TTL_SECONDS || 120);
 // Simple per-client admission control. A Redis-backed limiter can replace this map when horizontally scaled.
-const buckets=new Map<string,{count:number,reset:number}>();
-app.use('/api/cart/reserve',(req,res,next)=>{
-  const now = Date.now();
-  const key = req.header('authorization') || req.ip || 'unknown';
-  const limit=Number(process.env.RATE_LIMIT_PER_MINUTE||120);
-  let bucket=buckets.get(key); if(!bucket||bucket.reset<=now) bucket={count:0,reset:now+60000};
-  bucket.count++; buckets.set(key,bucket);
-  if(bucket.count>limit){res.setHeader('Retry-After',String(Math.max(1,Math.ceil((bucket.reset-now)/1000))));return res.status(429).json({error:'rate_limited',retry_after_seconds:Math.max(1,Math.ceil((bucket.reset-now)/1000))});}
-  next();
+
+// Redis-backed distributed rate limiter with atomic fixed-window counting.
+const rateLimitScript = `
+  local count = redis.call('INCR', KEYS[1])
+  if count == 1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  end
+  local ttl = redis.call('PTTL', KEYS[1])
+  return {count, ttl}
+`;
+
+app.use('/api/cart/reserve', async (req, res, next) => {
+  try {
+    const identity = req.header('authorization') || req.ip || 'unknown';
+    const limit = Number(process.env.RATE_LIMIT_PER_MINUTE || 120);
+    const key = `rate-limit:reserve:${identity}`;
+
+    const result = await redis.eval(
+      rateLimitScript,
+      1,
+      key,
+      '60000'
+    ) as [number, number];
+
+    const count = Number(result[0]);
+    const ttl = Number(result[1]);
+
+    if (count > limit) {
+      const retry = Math.max(1, Math.ceil(ttl / 1000));
+      res.setHeader('Retry-After', String(retry));
+      return res.status(429).json({
+        error: 'rate_limited',
+        retry_after_seconds: retry
+      });
+    }
+
+    next();
+  } catch (error) {
+    console.error('Redis rate limiter unavailable:', error);
+    return res.status(503).json({
+      error: 'admission_control_unavailable',
+      message: 'Please retry shortly'
+    });
+  }
 });
+
 
 // Evaluation hook: disabled by default in production unless explicitly enabled.
 app.post('/api/eval/setup', async (req,res,next)=>{
