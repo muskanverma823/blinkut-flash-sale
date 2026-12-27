@@ -43,6 +43,80 @@ async function main(){
       }
     }catch(e){console.error('saga timeout sweep failed',e)}
   },15000);
+
+    // Automatically expire abandoned inventory reservations.
+  let expiring = false;
+
+  setInterval(async () => {
+    if (expiring) return;
+    expiring = true;
+
+    try {
+      const result = await pool.query(`
+        WITH expired_ids AS (
+          SELECT id
+          FROM reservations
+          WHERE status = 'ACTIVE'
+            AND expires_at <= NOW()
+          ORDER BY expires_at
+          LIMIT 500
+          FOR UPDATE SKIP LOCKED
+        ),
+        expired AS (
+          UPDATE reservations r
+          SET status = 'EXPIRED'
+          FROM expired_ids e
+          WHERE r.id = e.id
+          RETURNING r.store_id, r.product_id, r.qty
+        ),
+        totals AS (
+          SELECT store_id, product_id, SUM(qty)::int AS qty
+          FROM expired
+          GROUP BY store_id, product_id
+        ),
+        restored AS (
+          UPDATE products p
+          SET stock_available = LEAST(
+                p.stock_total,
+                p.stock_available + t.qty
+              ),
+              version = p.version + 1,
+              updated_at = NOW()
+          FROM totals t
+          WHERE p.store_id = t.store_id
+            AND p.product_id = t.product_id
+          RETURNING p.store_id, p.product_id
+        ),
+        events AS (
+          INSERT INTO outbox (aggregate_key, event_type, payload)
+          SELECT
+            r.store_id || ':' || r.product_id,
+            'inventory.expired',
+            jsonb_build_object(
+              'store_id', r.store_id,
+              'product_id', r.product_id,
+              'qty', t.qty
+            )
+          FROM restored r
+          JOIN totals t USING (store_id, product_id)
+          RETURNING id
+        )
+        SELECT COUNT(*)::int AS count FROM events
+      `);
+
+      if (result.rows[0].count > 0) {
+        console.log(JSON.stringify({
+          level: 'info',
+          service: 'notification-worker',
+          expired_reservations: result.rows[0].count
+        }));
+      }
+    } catch (e) {
+      console.error('reservation expiry sweep failed', e);
+    } finally {
+      expiring = false;
+    }
+  }, 15000);
   channel.consume(queue.queue, async (msg: ConsumeMessage | null) => {
     if(!msg)return;
     try{
