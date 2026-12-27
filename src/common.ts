@@ -46,10 +46,32 @@ export async function clientAuth(req: Request, res: Response, next: NextFunction
   catch(e){ next(e); }
 }
 export function errorHandler(err: any, req: Request, res: Response, _next: NextFunction) {
-  const message=String(err?.message || 'unknown error');
-  console.error(JSON.stringify({ level:'error', service:(req as any).serviceName, correlationId:(req as any).correlationId, message, stack:err?.stack }));
-  pool.query('INSERT INTO ops_errors(service,correlation_id,message) VALUES($1,$2,$3)',[(req as any).serviceName||'unknown',(req as any).correlationId||null,message]).catch(()=>{});
-  res.status(500).json({ error:'internal_error', correlation_id:(req as any).correlationId });
+  const message = String(err?.message || 'unknown error');
+
+  const isValidationError = err?.name === 'ZodError';
+  const isBadRequest = isValidationError || err?.status === 400 || err?.statusCode === 400;
+  const status = isBadRequest ? 400 : 500;
+
+  console.error(JSON.stringify({
+    level: 'error',
+    service: (req as any).serviceName,
+    correlationId: (req as any).correlationId,
+    message,
+    stack: err?.stack
+  }));
+
+  if (status === 500) {
+    pool.query(
+      'INSERT INTO ops_errors(service,correlation_id,message) VALUES($1,$2,$3)',
+      [(req as any).serviceName || 'unknown', (req as any).correlationId || null, message]
+    ).catch(() => {});
+  }
+
+  res.status(status).json({
+    error: isValidationError ? 'validation_error' : status === 400 ? 'bad_request' : 'internal_error',
+    ...(isValidationError ? { details: err.issues } : {}),
+    correlation_id: (req as any).correlationId
+  });
 }
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
