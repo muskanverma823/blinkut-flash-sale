@@ -64,19 +64,23 @@ curl -X POST http://localhost:3003/api/checkout \
 
 ### Mock payment webhook
 
-Webhook body must be the exact bytes used to calculate the HMAC. Signature is `t=<unix>,v1=<hex>`, where HMAC-SHA256 secret is `PAYMENT_WEBHOOK_SECRET` and signed content is `<t>.<raw body>`. Example body: `{"order_id":"ORDER_UUID","status":"SUCCEEDED"}`. A valid webhook can be generated with:
+Webhook body must be the exact bytes used to calculate the HMAC. Signature is `t=<unix>,v1=<hex>`, where HMAC-SHA256 secret is `PAYMENT_WEBHOOK_SECRET` and signed content is `<t>.<raw body>`. Example body: `{"order_id":"ORDER_UUID","status":"SUCCEEDED"}`.
+
+Set `PAYMENT_WEBHOOK_SECRET` in your local environment before generating the webhook signature. Never commit actual secrets to GitHub.
+
+A valid webhook can be generated with:
 
 ```bash
 BODY='{"order_id":"ORDER_UUID","status":"SUCCEEDED"}'
 T=$(date +%s)
-SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac 'whsec_aiopen_r2_test' | awk '{print $2}')
+SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$PAYMENT_WEBHOOK_SECRET" | awk '{print $2}')
 curl -X POST http://localhost:3003/api/payments/webhook \
   -H "X-Signature: t=$T,v1=$SIG" -H 'Content-Type: application/json' --data "$BODY"
 ```
 
 ## Tests and load test
 
-- `npm test` runs unit/integration tests (add your DB-backed test environment before running the full concurrency suite).
+- `npm test` runs the database-backed inventory concurrency test. Ensure Docker Compose services are running before executing it.
 - `k6 run tests/flash-sale.js` or `npm run load` runs a ramping inventory reservation test. Set `INVENTORY_URL`, `STORE_ID`, and `PRODUCT_ID` as needed.
 - The k6 script checks accepted response classes and reports request rate, p95 latency, and errors. It also exposes an `oversell_suspects` metric; the authoritative oversell assertion is that available stock never becomes negative and successful reservations never exceed seeded stock.
 
